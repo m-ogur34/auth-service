@@ -474,3 +474,37 @@ src/main/java/com/auth/
 | CORS / CSRF konfigürasyonu | SecurityConfig.java |
 | ApplicationRunner (veri başlatıcı) | DataInitializer.java |
 | Virtual Threads (Java 21) | application.yml: spring.threads.virtual.enabled |
+
+---
+
+## Mülakat Soruları
+
+**Q: Spring Security filter chain nasıl çalışır?**
+A: Her HTTP isteği bir filtre zincirinden sırayla geçer. `CorsFilter → JwtAuthFilter → UsernamePasswordAuthenticationFilter → AuthorizationFilter → ...`. JwtAuthFilter (OncePerRequestFilter) isteği inceleyerek JWT varsa doğrular ve `SecurityContextHolder`'a `UsernamePasswordAuthenticationToken` koyar. AuthorizationFilter bu context'i okuyarak `hasRole("ADMIN")` gibi kuralları uygular. Filtre zinciri `SecurityFilterChain` bean'ı ile yapılandırılır.
+
+**Q: OncePerRequestFilter neden kullanılır?**
+A: Bazı filter'lar bir istek için birden fazla kez çalışabilir (Spring MVC forward/include). `OncePerRequestFilter` bunu önler — her istek için tam olarak bir kez çalışacağını garanti eder. JWT doğrulamasını her istekte sadece bir kez yapmak gerekir. `doFilterInternal()` metodunu override ederek implementasyon yapılır.
+
+**Q: JWT stateless mimaride refresh token neden DB'de saklanır?**
+A: Access token (kısa ömürlü, 15dk) stateless — doğrulama için DB gerekmez. Refresh token (uzun ömürlü, 7gün) DB'de saklanır çünkü: (1) Kullanıcı logout olduğunda refresh token geçersiz kılınabilsin. (2) Token rotation: her kullanımda yeni token verilir, eskisi silinir. (3) Reuse detection: eski token tekrar kullanılırsa (token theft) — hepsini sil ve kullanıcıyı uyar.
+
+**Q: ROLE vs Authority (Permission/GrantedAuthority) farkı?**
+A: `ROLE_ADMIN` gibi roller geniş yetkiler grubu. `user:read`, `admin:write` gibi izinler (authority) ince taneli yetkiler. `hasRole("ADMIN")` → `ROLE_ADMIN` prefix'i ekler ve kontrol eder. `hasAuthority("user:read")` → tam string eşleşmesi. `@PreAuthorize("hasRole('ADMIN') or hasAuthority('user:manage')")` — kombinasyon mümkün. `User.getAuthorities()` hem rolleri (`ROLE_` prefix ile) hem izinleri döner.
+
+**Q: OAuth2 Authorization Code Flow nasıl çalışır?**
+A: 1. Kullanıcı Google ile giriş yapar → Spring `oauth2Login` Google'a yönlendirir. 2. Kullanıcı Google'da onaylar → Google callback URL'e `code` parametresi ile döner. 3. Spring arka planda Google'a bu `code` ile access token ister. 4. `CustomOAuth2UserService.loadUser()` çağrılır — Google'dan kullanıcı bilgisi alınır. 5. `OAuth2SuccessHandler`: Kullanıcı DB'de yoksa kaydet, JWT token üret, frontend'e redirect. Tüm sır değişimi arka planda gerçekleşir — kullanıcı sadece giriş+onay sayfasını görür.
+
+**Q: Token Rotation nedir? Neden gerekli?**
+A: Her refresh token kullanıldığında yeni bir refresh token verilir, eskisi silinir. Amaç: Refresh token çalınsa bile saldırgan onu kullanamaz — ilk meşru kullanım eski tokeni geçersiz kılar. Reuse detection: Zaten silinmiş token tekrar kullanılırsa (yani biri çaldı ve kullandı) — tüm session'lar sonlandırılır ve şüpheli aktivite loglanır. Bu `TokenService`'de gerçekleşir.
+
+**Q: Redis'te JWT blacklist nasıl çalışır?**
+A: Logout olunca access token'ın JTI (JWT ID) Redis'e yazılır: `SET jti:{jtiValue} "revoked" EX {remainingSeconds}`. `JwtAuthFilter`'da her istekte: (1) JWT imzası doğrula. (2) Redis'te JTI var mı kontrol et. (3) Varsa → 401 Unauthorized. TTL = token'ın kalan geçerlilik süresi → otomatik temizlenir. Avantaj: Stateless JWT'ye rağmen logout efektif olur.
+
+**Q: @Async e-posta gönderimi neden önemli?**
+A: Kayıt olunca doğrulama e-postası gönderilir. E-posta sunucusu yavaş veya hata verirse kullanıcı bunu beklemesin. `@Async` ile e-posta gönderimi ayrı thread'de çalışır, HTTP response anında döner. `@EnableAsync` ile etkinleştirilir. E-posta hatası → kullanıcı kaydını etkilemez (transaction dışı çalışır). Hata durumunda retry için Kafka ile async queue kullanılabilir.
+
+**Q: sealed interface AuthResult neden enum'dan daha iyi?**
+A: `enum` değer taşıyamaz (her durum aynı tip). `sealed interface AuthResult permits Success, Failure, EmailNotVerified` — her durum farklı veri taşır: `Success(String accessToken, String refreshToken)`, `Failure(String message, int statusCode)`, `EmailNotVerified(String email)`. `switch` ile pattern matching: `case Success s → return s.accessToken()`. Compile-time exhaustiveness — tüm durumlar ele alınmazsa hata. Tip güvenli domain modeling.
+
+**Q: BCrypt neden MD5 veya SHA-256'dan daha iyi şifre hash'leme algoritmasıdır?**
+A: MD5/SHA-256: hız için tasarlanmış — GPU ile saniyede milyarlarca hash hesaplanabilir (brute force riski). BCrypt: kasıtlı yavaş (work factor 10 → ~100ms) — brute force saldırıyı milyonlarca kat yavaşlatır. Her seferinde farklı salt üretir — rainbow table saldırıları işe yaramaz. Aynı şifre → farklı hash. `BCryptPasswordEncoder.matches(rawPassword, storedHash)` hem hash hem salt kontrolü yapar.
